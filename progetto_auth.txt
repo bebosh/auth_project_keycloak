@@ -1,0 +1,224 @@
+Contesto:
+Progetto fullstack dimostrativo di un sistema di autenticazione centralizzata multi-applicazione. 
+Il backend da implementare (Auth Service + App Service + Keycloak + Docker).
+Frontend Next.js 14 con tanstack query e material UI completo con l'Auth SDK framework-agnostic.
+
+Palin:
+┌─────────────────────────────────────────────────────────────────┐
+│  Docker Network: auth-network                                   │
+│  ┌─────────────┐    ┌──────────────┐    ┌──────────────┐     │
+│  │ Keycloak    │◄──►│ Auth Service │◄──►│ Keycloak DB  │     │
+│  │ :8080       │    │ FastAPI :8000│    │ PostgreSQL   │     │
+│  └─────────────┘    └──────────────┘    └──────────────┘     │
+└─────────────────────────────────────────────────────────────────┘
+                              │ Docker Bridge
+                              ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  Docker Network: app-network                                    │
+│  ┌─────────────┐    ┌──────────────┐    ┌──────────────┐     │
+│  │ Next.js 14  │◄──►│ App Service  │◄──►│ App DB       │     │
+│  │ :3000       │    │ FastAPI :8001│    │ PostgreSQL   │     │
+│  └─────────────┘    └──────────────┘    └──────────────┘     │
+└─────────────────────────────────────────────────────────────────┘
+
+Stack tecnologico:
+| Livello          | Tecnologia                     | Versione       |
+| ---------------- | ------------------------------ | -------------- |
+| **Frontend**     | Next.js 14 (App Router)        | 14.2+          |
+|                  | TypeScript                     | 5.4+           |
+|                  | Material UI                    | 5.15+          |
+|                  | React Hook Form                | 7.51+          |
+|                  | Zod                            | 3.23+          |
+|                  | Axios                          | 1.7+           |
+|                  | MUI X Date Pickers             | 7.0+           |
+|                  | TANSTACK QUERY                 | 5.10+          |
+|                  | Dayjs                          | 1.11+          |
+| **Auth Service** | FastAPI                        | 0.111          |
+| **App Service**  | FastAPI + SQLAlchemy + Alembic | 0.111 / 2.0    |
+| **IdP**          | Keycloak                       | 25.0 (Quarkus) |
+| **Database**     | PostgreSQL                     | 16             |
+
+Decisioni Architetturali Chiave (NON modificabili)
+
+NO Auth.js / NextAuth.js — Usare custom Auth SDK framework-agnostic
+Pattern BFF — Next.js API Routes fungono da proxy verso i BE
+OAuth2 + PKCE — Flusso Authorization Code con PKCE
+Token in HTTP-only cookies — access_token (15min) + refresh_token (7gg)
+Auth SDK a layer — auth-core (vanilla TS) + auth-next (adapter sottile ~200 LOC)
+Sync utenti via Webhook — Auth Service notifica App Service su CRUD utente
+
+Backend:
+
+Auth Service (http://auth-service:8000)
+POST   /api/v1/users              → Crea utente (registrazione + email verify)
+GET    /api/v1/users/{id}         → Profilo utente
+PUT    /api/v1/users/{id}         → Update utente
+DELETE /api/v1/users/{id}         → Delete utente
+POST   /api/v1/users/forgot-password → Reset password
+POST   /api/v1/auth/validate      → Token introspection
+POST   /api/v1/webhooks/keycloak-events → Ricezione eventi Keycloak
+
+App Service (http://app-service:8001)
+GET    /api/v1/itineraries        → Lista itinerari utente
+POST   /api/v1/itineraries        → Crea itinerario con tappe
+GET    /api/v1/itineraries/{id}   → Dettaglio itinerario
+PUT    /api/v1/itineraries/{id}   → Update itinerario
+DELETE /api/v1/itineraries/{id}   → Delete itinerario
+POST   /api/v1/itineraries/{id}/stops → Aggiungi tappa
+PUT    /api/v1/itineraries/{id}/stops/{stop_id} → Update tappa
+DELETE /api/v1/itineraries/{id}/stops/{stop_id} → Delete tappa
+GET    /api/v1/users/me           → Profilo utente (read-only)
+POST   /api/v1/webhooks/users     → Ricezione sync utenti
+
+Keycloak (http://keycloak:8080)
+Realm: travel-app
+Client pubblico: travel-app (PKCE, redirect a http://localhost:3000/api/auth/callback)
+Client service: auth-service (Admin API)
+Ruoli: user, admin
+Password policy: min 8 chars, 1 maiuscola, 1 numero, 1 speciale
+Email verification obbligatoria per login
+SMTP: MailHog (dev) su mailhog:1025
+
+schema DB App
+
+users (id SERIAL PK, keycloak_uuid UUID UNIQUE, email, first_name, last_name, username, is_active, created_at, updated_at)
+itineraries (id SERIAL PK, user_id UUID, title, description, start_date, end_date, status, created_at, updated_at)
+stops (id SERIAL PK, itinerary_id INT FK, location_name, address, latitude DECIMAL(10,8), longitude DECIMAL(11,8), stop_date, stop_order, notes, created_at, updated_at)
+
+
+Cosa Implementare nel Frontend
+A. Auth SDK Core (src/lib/auth/core/) — Vanilla TypeScript, zero framework deps
+
+| File                | Responsabilità                                                                                             |
+| ------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `pkce.ts`           | Genera `code_verifier` (128 char) + `code_challenge` (S256)                                                |
+| `tokenManager.ts`   | Gestione access/refresh token, auto-refresh prima della scadenza (1min buffer), storage-agnostic interface |
+| `keycloakClient.ts` | Costruisce URL login/logout, scambia code per token, chiama userinfo, refresh token                        |
+| `types.ts`          | Interfacce condivise (TokenResponse, KeycloakConfig, UserInfo)                                             |
+
+
+Storage interface:
+interface TokenStorage {
+  get(key: string): string | null;
+  set(key: string, value: string, options?: CookieOptions): void;
+  remove(key: string): void;
+}
+
+B. Auth Adapter Next.js (src/lib/auth/next/) — ~200 LOC
+| File         | Responsabilità                                                                      |
+| ------------ | ----------------------------------------------------------------------------------- |
+| `adapter.ts` | Server-side: getSession() per Server Components, login/logout helpers               |
+| `hooks.ts`   | `useAuth()` hook per Client Components, AuthProvider con Context                    |
+| `cookies.ts` | Implementazione TokenStorage con `next/headers` (server) e document.cookie (client) |
+
+C. API Routes BFF (src/app/api/)
+| Route                        | Metodo         | Azione                                                                                   |
+| ---------------------------- | -------------- | ---------------------------------------------------------------------------------------- |
+| `/api/auth/login`            | GET            | Genera PKCE, salva in cookie, redirect a Keycloak                                        |
+| `/api/auth/callback`         | GET            | Legge `code` + `code_verifier`, scambia per token, salva cookie, redirect a `/dashboard` |
+| `/api/auth/refresh`          | POST           | Rinnova access\_token con refresh\_token                                                 |
+| `/api/auth/logout`           | POST           | Revoca token, cancella cookie, redirect a home                                           |
+| `/api/auth/me`               | GET            | Chiama Auth Service `/validate` + Keycloak userinfo, restituisce profilo                 |
+| `/api/users`                 | POST           | Proxy registrazione → Auth Service                                                       |
+| `/api/users/me`              | GET/PUT        | Proxy profilo → Auth Service                                                             |
+| `/api/users/forgot-password` | POST           | Proxy forgot password → Auth Service                                                     |
+| `/api/itineraries`           | GET/POST       | Proxy → App Service con Bearer token                                                     |
+| `/api/itineraries/[id]`      | GET/PUT/DELETE | Proxy → App Service con Bearer token                                                     |
+
+D. Middleware (src/middleware.ts)
+Protegge route /dashboard/* e /admin/*
+Controlla cookie access_token
+Se mancante/scaduto, tenta refresh o redirect a /login
+Aggiunge header x-user-id per Server Components
+
+E. Pagine
+| Route                         | Tipo     | Contenuto                                             |
+| ----------------------------- | -------- | ----------------------------------------------------- |
+| `/login`                      | Auth     | Form login (redirect a Keycloak) + link registrazione |
+| `/register`                   | Auth     | Form registrazione (chiama `/api/users`)              |
+| `/forgot-password`            | Auth     | Form email per reset password                         |
+| `/dashboard`                  | Protetta | Lista itinerari utente con card MUI                   |
+| `/dashboard/itineraries/new`  | Protetta | Form creazione itinerario + tappe                     |
+| `/dashboard/itineraries/[id]` | Protetta | Dettaglio/modifica itinerario con mappa tappe         |
+| `/profile`                    | Protetta | Profilo utente (read-only, dati da sync)              |
+
+F. Componenti Principali
+| Componente       | Libreria                     | Note                                                                                     |
+| ---------------- | ---------------------------- | ---------------------------------------------------------------------------------------- |
+| `LoginForm`      | MUI TextField, Button        | Solo redirect a Keycloak                                                                 |
+| `RegisterForm`   | React Hook Form + Zod        | Validazione client: email, username 3-50 char, password 8+ con maiuscola/numero/speciale |
+| `ItineraryList`  | MUI Card, Grid               | Lista con stato (draft/published/archived)                                               |
+| `ItineraryForm`  | RHF + Zod + MUI X DatePicker | Titolo, date, descrizione                                                                |
+| `StopForm`       | RHF + Zod                    | Nome luogo, indirizzo, coordinate, data, ordine                                          |
+| `ItineraryCard`  | MUI Card                     | Preview con numero tappe, date                                                           |
+| `Navbar`         | MUI AppBar                   | Logo, nav, user avatar con menu logout                                                   |
+| `ProtectedRoute` | HOC                          | Wrapper per route protette                                                               |
+
+Varibili ambiente Front end
+# .env.local (pubbliche, usate dal browser)
+NEXT_PUBLIC_KEYCLOAK_URL=http://localhost:8080
+NEXT_PUBLIC_KEYCLOAK_REALM=travel-app
+NEXT_PUBLIC_KEYCLOAK_CLIENT_ID=travel-app
+
+# .env (server-side)
+AUTH_SERVICE_URL=http://auth-service:8000
+APP_SERVICE_URL=http://app-service:8001
+
+Flusso Auth da Implementare
+1. Utente clicca "Login"
+   → /api/auth/login (server) genera PKCE, salva code_verifier in cookie
+   → Redirect a Keycloak /auth?response_type=code&code_challenge=xxx&...
+
+2. Keycloak autentica, redirect a /api/auth/callback?code=xxx&state=xxx
+   → Server legge code + code_verifier dal cookie
+   → POST a Keycloak /token (grant_type=authorization_code)
+   → Riceve access_token + refresh_token + id_token
+   → Salva in HTTP-only cookies (secure, same-site=strict)
+   → Redirect a /dashboard
+
+3. Chiamate API protette
+   → Next.js API Route legge cookie access_token
+   → Inoltra ad App Service con header Authorization: Bearer xxx
+   → App Service valida token via Auth Service
+   → Se 401, Next.js chiama /api/auth/refresh
+   → Se refresh fallisce, redirect a /login
+
+4. Logout
+   → /api/auth/logout (server) chiama Keycloak /logout con refresh_token
+   → Cancella tutti i cookie
+   → Redirect a /
+
+
+Requisiti Funzionali
+[ ] Registrazione con email verification (Keycloak invia email via MailHog)
+[ ] Login/Logout con OAuth2 + PKCE
+[ ] Password reset via email
+[ ] CRUD itinerari (titolo, descrizione, date inizio/fine, stato)
+[ ] CRUD tappe per itinerario (luogo, indirizzo, coordinate, data, ordine)
+[ ] Lista itinerari con filtro per stato
+[ ] Profilo utente (read-only, dati sincronizzati da Keycloak)
+[ ] Responsive design con Material UI
+[ ] Gestione errori (toast/snackbar per API errors)
+[ ] Loading states (skeletons/spinners)
+
+Requisiti Non-Funzionali
+Auth SDK core deve essere estrattibile in package npm senza modifiche
+Zero token in localStorage/sessionStorage (solo HTTP-only cookies)
+TypeScript strict mode, nessun any
+Zod per validazione form client + server
+Axios con interceptor per auto-refresh token
+Componenti MUI con tema custom (primary: #1976d2)
+
+Output Atteso
+Tutti i file frontend nella struttura frontend/src/
+frontend/Dockerfile funzionante
+docker-compose.app.yml aggiornato se necessario
+README con istruzioni avvio completo
+Verifica: make start-all → http://localhost:3000 funzionante con tutti i flussi auth
+
+
+Note aggiuntive:
+
+Correlare il FE e il BE con dei files MD esplicativi dei flussi e mettere commenti JSDocs per una documentazione esaustiva del progetto
+Vorrei creare nell'app anche un profilo con ruolo Admin per creare, modificare o eliminare utenti. 
+Questa parte dell' app deve errere condivisa e far parte del pacchetto Auth che farà perte del paccketto estraibile.

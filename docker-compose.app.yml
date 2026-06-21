@@ -1,0 +1,90 @@
+name: progetto-auth-app
+
+# ─── Networks (external: create tramite docker-compose.infra.yml) ─────────────
+networks:
+  auth-network:
+    name: auth-network
+    external: true
+  app-network:
+    name: app-network
+    external: true
+
+# ─── Volumes ──────────────────────────────────────────────────────────────────
+volumes:
+  app_db_data:
+
+# ─── Services ─────────────────────────────────────────────────────────────────
+services:
+
+  # ── App PostgreSQL ───────────────────────────────────────────────────────────
+  app-db:
+    image: postgres:16
+    container_name: app-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${APP_DB_NAME}
+      POSTGRES_USER: ${APP_DB_USER}
+      POSTGRES_PASSWORD: ${APP_DB_PASSWORD}
+    volumes:
+      - app_db_data:/var/lib/postgresql/data
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${APP_DB_USER} -d ${APP_DB_NAME}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    ports:
+      - "5433:5432"   # 5433 per evitare conflitti con PostgreSQL locale
+
+  # ── Auth Service (FastAPI :8000) ─────────────────────────────────────────────
+  auth-service:
+    build:
+      context: ./auth-service
+      dockerfile: Dockerfile
+    container_name: auth-service
+    restart: unless-stopped
+    environment:
+      KEYCLOAK_URL: http://keycloak:8080
+      KEYCLOAK_REALM: travel-app
+      KEYCLOAK_CLIENT_ID: auth-service
+      KEYCLOAK_CLIENT_SECRET: ${AUTH_SERVICE_CLIENT_SECRET}
+      APP_SERVICE_URL: http://app-service:8001
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-change-me-in-production}
+    ports:
+      - "8000:8000"
+    networks:
+      - auth-network
+      - app-network
+    # L'ordine di avvio è gestito dal Makefile (start-infra prima, poi start-app).
+    # Keycloak deve essere healthy prima di avviare auth-service.
+    depends_on:
+      app-db:
+        condition: service_started
+
+  # ── App Service (FastAPI :8001) ──────────────────────────────────────────────
+  app-service:
+    build:
+      context: ./app-service
+      dockerfile: Dockerfile
+    container_name: app-service
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${APP_DB_USER}:${APP_DB_PASSWORD}@app-db:5432/${APP_DB_NAME}
+      AUTH_SERVICE_URL: http://auth-service:8000
+    ports:
+      - "8001:8001"
+    networks:
+      - app-network
+    depends_on:
+      app-db:
+        condition: service_healthy
+
+  # ── Frontend (Next.js :3000) ─────────────────────────────────────────────────
+  # TODO Phase 7
+  # frontend:
+  #   build: ./frontend
+  #   container_name: frontend
+  #   networks: [app-network]
+  #   depends_on: [app-service]

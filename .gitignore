@@ -1,0 +1,56 @@
+# ─── Secrets & Env ────────────────────────────────────────────────────────────
+.env
+.env.local
+.env.*.local
+*.env
+!*.env.example
+
+# ─── Python ───────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+env/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+coverage.xml
+
+# ─── Node / Next.js ───────────────────────────────────────────────────────────
+node_modules/
+.next/
+out/
+dist/
+.turbo/
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# ─── Docker volumes ───────────────────────────────────────────────────────────
+postgres_data/
+keycloak_data/
+mailhog_data/
+
+# ─── Alembic ──────────────────────────────────────────────────────────────────
+# (le migration vanno in git; ignoriamo solo l'eventuale cache)
+*.pyc
+
+# ─── IDE ──────────────────────────────────────────────────────────────────────
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+.direnv/
+
+# ─── Logs ─────────────────────────────────────────────────────────────────────
+*.log
+logs/
